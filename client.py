@@ -4,14 +4,18 @@ import time
 from tkinter import messagebox
 from threading import Thread
 import re
-
+import os
+from tkinter import filedialog
+from pathlib import Path
 
 class Client:
     """创建客户端的模板类"""
     def __init__(self):
         print("初始化tcp多人聊天室客户端")
+        self.server_ip ='127.0.0.1'
+        self.server_port = 8888
         self.client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.client_socket.connect(('127.0.0.1', 7890))
+        self.client_socket.connect((self.server_ip, self.server_port))
 
     def send_login_info(self, username, password):
         """
@@ -20,14 +24,14 @@ class Client:
         :param password: 待验证的密码
         :return: 验证结果
         """
-        # 告诉服务器本次请求的类型，“1” 是验证登录
+        # 告诉服务器本次请求的类型，"1" 是验证登录
         self.client_socket.sendall("1".encode("utf-8"))
 
         # 将用户名和密码按照一定规律组合后一起发送给服务器
         username_psw = username + "#!#!" + password
         self.client_socket.sendall(username_psw.encode("utf-8"))
 
-        # 获取服务器的返回值，"1"代表通过，“0”代表不通过，再放回True or False
+        # 获取服务器的返回值，"1"代表通过，"0"代表不通过，再放回True or False
         check_result = self.client_socket.recv(1024).decode("utf-8")
         return check_result
 
@@ -42,7 +46,7 @@ class Client:
         # 判断两次输入的密码是否一致
         if not password == confirm:
             return "密码不一致，请重新输入！"
-        # 告诉服务器本次请求类型，“2” 是注册用户
+        # 告诉服务器本次请求类型，"2" 是注册用户
         self.client_socket.sendall("2".encode("utf-8"))
 
         # 将用户名和密码按一定规律组装后发送给服务器
@@ -58,9 +62,83 @@ class Client:
         向服务器发送数据
         :param content: 待发送的内容
         """
-        # 告诉服务器本次请求类型，“3” 是发送消息
+        # 告诉服务器本次请求类型，"3" 是发送消息
         self.client_socket.sendall("3".encode("utf-8"))
         self.client_socket.sendall(content.encode("utf-8"))
+
+    def send_file(self, file_path, username:str, update_progress:None):
+        """
+        向服务器发送文件
+        :param file_path: 文件路径
+        """
+        try:
+            # 告诉服务器本次请求类型，"4" 是发送文件
+            upload_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            upload_socket.connect((self.server_ip, self.server_port))
+            upload_socket.sendall("4".encode("utf-8"))
+            upload_socket.recv(1024)
+            
+            # 发送文件名
+            file_name = os.path.basename(file_path)+"#!#!"
+            file_size = str(os.path.getsize(file_path))+"#!#!"
+            file_metadata = file_name+file_size+username+"#!#!ready?"
+            upload_socket.sendall(file_metadata.encode("utf-8"))
+            upload_socket.recv(1024)
+            
+            # 发送文件内容
+            with open(file_path, 'rb') as file:
+                while True:
+                    data = file.read(1024)
+                    if not data:
+                        break
+                    upload_socket.sendall(data)
+            while True:
+                percent = int(upload_socket.recv(1024).decode("utf-8").split("#!")[-1])
+                if update_progress:
+                    update_progress(percent)
+                if percent==100:
+                    break
+            # server_status = self.client_socket.recv(1024).decode("utf-8").split(":")
+            # if server_status[0]=="failure":
+            #     raise ValueError(server_status[1])
+
+            print(f"File {file_name} sent successfully")
+            return True
+            
+        except Exception as e:
+            print(f"Error sending file: {e}")
+            return False
+        finally:
+            upload_socket.close()
+    
+    def send_filelists_request(self):
+        try:
+            self.client_socket.sendall("5".encode("utf-8"))
+        except Exception as e:
+            print(f"Error sending filelists request: {e}")
+
+    def send_download_request(self, file_name, save_path, update_progress=None):
+        """
+        发送文件下载请求
+        :param file_name: 要下载的文件名
+        """
+        try:
+            # 告诉服务器本次请求类型，"6" 是文件下载
+            download_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            download_socket.connect((self.server_ip, self.server_port))
+            download_socket.sendall("6".encode("utf-8"))
+            
+            # 发送要下载的文件名
+            download_socket.sendall(file_name.encode("utf-8"))
+            download_socket.recv(1024)
+            self.__recv_file(download_socket, save_path, update_progress)
+            
+            return True
+        except Exception as e:
+            print(f"Error sending download request: {e}")
+            return False
+        finally:
+            download_socket.close()
 
     def recv_data(self, size=1024):
         """
@@ -68,6 +146,55 @@ class Client:
         :return: 接收到的数据
         """
         return self.client_socket.recv(size).decode("utf-8")
+
+    def __recv_file(self, download_socket:socket.socket, save_path, update_progress=None):
+        """
+        接收文件
+        :param save_path: 保存路径
+        :return: 是否接收成功
+        """
+        try:
+            download_socket.sendall("OK".encode("utf-8"))
+            file_meta_data = bytes()
+            while True:
+                data = download_socket.recv(1024)
+                file_meta_data += data
+                meta_data = file_meta_data.split("#!#!".encode("utf-8"))
+                if len(meta_data)>2:
+                    break
+            file_name = meta_data[0].decode("utf-8")
+            print(f"接收文件: {file_name}")
+
+            file_size = int(meta_data[1].decode("utf-8"))
+            print(f"文件大小: {file_size} bytes")
+            download_socket.sendall("OK".encode("utf-8"))
+
+            file_data = bytes()
+            percent=0
+            if update_progress:
+                update_progress(percent)
+            while True:
+                data = download_socket.recv(1024)
+                file_data += data
+                percent = int(len(file_data)/file_size*100)
+                if update_progress:
+                    update_progress(percent)
+                if file_size - len(file_data) <1024:
+                    file_data += download_socket.recv(file_size-len(file_data))
+                    break
+            if update_progress:
+                update_progress(100)
+            
+            # 确保data目录存在
+            os.makedirs(save_path, exist_ok=True)
+            
+            # 接收文件内容并保存
+            with open(os.path.join(save_path, file_name), 'wb') as file:
+                file.write(file_data)
+            return True
+        except Exception as e:
+            print(f"Error receiving file: {e}")
+            return False
 
     def close(self):
         """
@@ -328,21 +455,26 @@ class RegPanel:
 
 class MainPanel:
     """主界面模板类，只需另外传入其他对象的方法"""
-    def __init__(self, username, client):
+    def __init__(self, username, client:Client):
         """初始化实例属性，用户名、在线列表、消息框、消息输入框等"""
         print("初始化主界面")
         self.main_frame = Tk()
         self.client = client
         self.username = username
         self.online_list_box = None
+        self.file_list_box = None
         self.msg_box = None
         self.input_box = None
+        self.progress_label = None
+
+        self.is_uploading= False
+        self.is_downloading = False
 
     def set_panel_position(self):
         """
         设置聊天主界面在屏幕的位置和大小
         """
-        width = 800
+        width = 1000
         height = 500
         screen_width = self.main_frame.winfo_screenwidth()
         screen_height = self.main_frame.winfo_screenheight()
@@ -361,7 +493,9 @@ class MainPanel:
         # 设置窗口关闭按钮时，调用方法，用于退出时关闭socket连接
         self.main_frame.protocol("WM_DELETE_WINDOW", self.close_callback)
         self.main_frame.rowconfigure(1, weight=1)
-        self.main_frame.columnconfigure(1, weight=1)
+        self.main_frame.columnconfigure(0, weight=1)
+        self.main_frame.columnconfigure(1, weight=2)
+        self.main_frame.columnconfigure(2, weight=1)
 
     def set_online_list(self):
         """
@@ -378,6 +512,59 @@ class MainPanel:
         # 设置滚动效果命令，即下拉滚动条和鼠标滚动
         list_sr_bar['command'] = self.online_list_box.yview
         self.online_list_box['yscrollcommand'] = list_sr_bar.set
+
+    def set_file_list(self):
+        """
+        设置服务器文件列表
+        """
+        self.file_list_var = Variable(value=[])  # 设置变量，存储文件列表中的值
+        self.file_list_box = Listbox(self.main_frame, selectmode=SINGLE, listvariable=self.file_list_var, bg="lightblue", fg="black", font=("Microsoft Yahei", 12), highlightcolor="white")
+        self.file_list_box.grid(row=1, column=2, rowspan=2, sticky=N + S + E + W, padx=(5, 10), pady=(0, 5))
+
+        # 给文件列表设置滚动栏
+        file_sr_bar = Scrollbar(self.main_frame)
+        file_sr_bar.grid(row=1, column=2, sticky=N + S + E, rowspan=2, pady=(0, 5))
+
+        # 设置滚动效果命令
+        file_sr_bar['command'] = self.file_list_box.yview
+        self.file_list_box['yscrollcommand'] = file_sr_bar.set
+
+        self.file_list_box.bind("<<ListboxSelect>>", self.handle_download_file_func)
+
+        # 添加进度标签
+        self.download_progress = StringVar(value="Download: 0%")
+        self.progress_label = Label(self.main_frame, textvariable=self.download_progress, font=("Microsoft Yahei", 10), bg="lightblue", fg="black")
+        self.progress_label.grid(row=3, column=2, sticky=W, padx=(5, 10), pady=(5, 0))
+
+        self.client.send_filelists_request()
+
+    def handle_download_file_func(self, event):
+        filename_idxs = self.file_list_box.curselection()
+        if filename_idxs:
+            if self.is_downloading:
+                messagebox.showinfo(title="Failure", message=f"You can't download 2 files at same time.")
+                return
+            filename = str(self.file_list_box.get(filename_idxs[0]))
+            home_dir = Path.home()
+            download_dir = os.path.join(home_dir, "Downloads")
+            self.is_downloading=True
+            Thread(target=self.wrapper_for_download_request, args=(filename, download_dir)).start()
+            
+    def wrapper_for_download_request(self, filename, download_dir):
+        try:
+            self.client.send_download_request(filename, download_dir, self.update_download_progress)
+            messagebox.showinfo(title="Success", message=f"下载成功！路径为{download_dir}")
+        finally:
+            self.is_downloading=False
+    def update_download_progress(self, progress):
+        """更新进度标签显示"""
+        if self.progress_label:
+            self.download_progress.set(f"Download: {progress}%")
+
+    def update_upload_progress(self, progress):
+        """更新进度标签显示"""
+        if self.progress_label:
+            self.upload_progress.set(f"Upload: {progress}%")
 
     def set_msg_box(self):
         """
@@ -422,6 +609,14 @@ class MainPanel:
         """
         Button(self.main_frame, text="Send", bg="lightblue", font=("Microsoft Yahei", 14), fg="black", command=self.send_func).grid(row=3, column=1, pady=5, padx=10, sticky=W, ipady=3, ipadx=10)
         Button(self.main_frame, text="Clear", bg="lightblue", font=("Microsoft Yahei", 14), fg="black", command=self.clear_input_box).grid(row=3, column=1, pady=5, sticky=W, padx=(110, 0), ipady=3, ipadx=10)
+        # 在第三行第一列右侧添加上传进度标签
+        self.upload_progress = StringVar(value="Upload: 0%")
+        self.upload_progress_label = Label(self.main_frame, textvariable=self.upload_progress, font=("Microsoft Yahei", 10), bg="lightblue", fg="black")
+        self.upload_progress_label.grid(row=3, column=1, pady=5, sticky=E, padx=(0, 10))
+        
+        # Upload按钮放在进度标签的左边
+        self.upload_button = Button(self.main_frame, text="Upload File", bg="lightblue", font=("Microsoft Yahei", 14), fg="black", command=self.upload_file_func)
+        self.upload_button.grid(row=3, column=1, pady=5, sticky=E, padx=(0, 180), ipady=3, ipadx=10)
 
     def show(self):
         """主界面布局"""
@@ -434,6 +629,7 @@ class MainPanel:
         self.set_msg_box()
         self.set_input_box()
         self.set_btn()
+        self.set_file_list()
 
         # 启动
         self.main_frame.mainloop()
@@ -448,10 +644,10 @@ class MainPanel:
                 # 获取数据类型：在线用户列表、消息内容
                 recv_data = self.client.recv_data()
                 if recv_data:
-                    ret = re.match(r"(#![\w]{7}#!)([\s\S]+)", recv_data)
+                    print(recv_data)
+                    ret = re.match(r"(#![\w]+#!)([\s\S]+)", recv_data)
                     option = ret.group(1)
                     print("recieved type: " + option)
-                    print(recv_data)
                     if option == "#!onlines#!":
                         print("获取在线用户列表数据")
                         # 将一次性获取得到的用户名以 “#!”为标记分隔成一个列表
@@ -471,6 +667,15 @@ class MainPanel:
                         print("获取用户上下线通知")
                         notice = ret.group(2)  # 将通知提取出来
                         self.show_notice(notice)
+                    elif option == "#!fileupload#!":
+                        print("获取文件上传通知")
+                        upload_msg = ret.group(2)  # 将文件上传通知提取出来
+                        self.show_upload_notice(upload_msg)
+                    elif option == "#!filelist#!":
+                        file_names = ret.group(2).split("#!")
+                        print(file_names)
+                        self.file_list_var.set(file_names)
+
             except Exception as ret:
                 print("接受服务器消息出错，消息接受子线程结束。" + str(ret))
                 break
@@ -493,6 +698,17 @@ class MainPanel:
         self.msg_box.insert(END, "\n", "red")
         self.msg_box.config(state=DISABLED)  # 文本框设置为不可改变
         self.msg_box.see(END)  # 滚动到文本框的最底部
+
+    def show_upload_notice(self, upload_msg):
+        """
+        在消息文本框中显示文件上传通知
+        :param upload_msg: 待显示的文件上传通知
+        """
+        self.msg_box.config(state=NORMAL)  # 文本框设置为可改变，实现文本插入
+        self.msg_box.insert(END, upload_msg + "\n", "greencolor")
+        self.msg_box.config(state=DISABLED)  # 文本框设置为不可改变
+        self.msg_box.see(END)  # 滚动到文本框的最底部
+        self.client.send_filelists_request()
 
     def set_msg_show_format(self, username, content):
         """
@@ -535,8 +751,45 @@ class MainPanel:
         self.client.close()
         self.close()
 
+    def upload_file_func(self):
+        """Upload file button handler"""
+        if self.is_uploading:
+            upload_msg = f"[File Upload] You can't upload 2 files at the same time."
+            self.show_upload_status(upload_msg)
+            return
+        file_path = filedialog.askopenfilename()
+        if file_path:
+            self.is_uploading=True
+            Thread(target=self.upload_file, args=(file_path,)).start()
+        else:
+            upload_msg = f"[File Upload] file path is empty"
+            self.show_upload_status(upload_msg)
+        
+    def upload_file(self, file_path):
+        """Handle file upload"""
+        try:
+            upload_msg = f"[File Upload] {os.path.basename(file_path)} - uploading..."
+            self.show_upload_status(upload_msg)
+            result = self.client.send_file(file_path, self.username, self.update_upload_progress)
+            if result:
+                status_msg = f"[File Upload] {os.path.basename(file_path)} - upload completed successfully!"
+                self.show_upload_status(status_msg)
+            else:
+                status_msg = f"[File Upload] {os.path.basename(file_path)} - upload failed!"
+                self.show_upload_status(status_msg)
+        except Exception as e:
+            status_msg = f"[File Upload] {os.path.basename(file_path)} - upload error: {str(e)}"
+            self.show_upload_status(status_msg)
+        finally:
+            self.is_uploading=False
+            
+    def show_upload_status(self, message):
+        """Show upload status in message box"""
+        self.msg_box.config(state=NORMAL)
+        self.msg_box.insert(END, message + "\n", "greencolor")
+        self.msg_box.config(state=DISABLED)
+        self.msg_box.see(END)
 
 if __name__ == "__main__":
     login_panel = LoginPanel()
     login_panel.show()
-

@@ -3,6 +3,8 @@ from threading import Thread
 import hashlib
 import re
 import time
+import os
+from datetime import datetime
 
 
 def encrypt_psw(str):
@@ -16,7 +18,7 @@ def encrypt_psw(str):
     return hl.hexdigest()
 
 
-online_socket = list()  # 在线用户的连接列表，用于群发消息
+online_socket:list[socket.socket] = list()  # 在线用户的连接列表，用于群发消息
 socket2user = dict()  # 存储socket连接和用户名的对应关系
 
 
@@ -169,6 +171,127 @@ def handle_msg(new_socket):
                         +content).encode("utf-8"))
 
 
+def handle_upload(new_socket:socket.socket):
+    """
+    处理文件上传请求
+    :param new_socket: 客户端连接的套接字
+    """
+    try:
+        new_socket.sendall("OK".encode("utf-8"))
+        file_meta_data = bytes()
+        while True:
+            data = new_socket.recv(1024)
+            file_meta_data += data
+            meta_data = file_meta_data.split("#!#!".encode("utf-8"))
+            if len(meta_data)>3:
+                break
+        file_name = meta_data[0].decode("utf-8")
+        print(f"接收文件: {file_name}")
+        file_size = int(meta_data[1].decode("utf-8"))
+        print(f"文件大小: {file_size} bytes")
+        username = meta_data[2].decode("utf-8")
+        print(f"用户名:{username}")
+        new_socket.sendall("OK".encode("utf-8"))
+
+        file_data = bytes()
+        percent=0
+        while True:
+            data = new_socket.recv(1024)
+            file_data += data
+            percent = int(len(file_data)/file_size*100)
+            percent = 99 if percent==100 else percent
+            new_socket.sendall(f"#!{percent}".encode("utf-8"))
+            if file_size - len(file_data) <1024:
+                file_data += new_socket.recv(file_size-len(file_data))
+                break
+        new_socket.sendall(f"#!100".encode("utf-8"))
+        
+        # 确保data目录存在
+        os.makedirs("data", exist_ok=True)
+        
+        # 生成带时间戳的新文件名
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        original_name = os.path.basename(file_name)
+        new_file_name = f"{timestamp}_{original_name}"
+        # 接收文件内容并保存
+        with open(f"data/{new_file_name}", 'wb') as file:
+            file.write(file_data)
+        
+        # 向所有在线用户广播文件上传通知
+        upload_notification = f"#{username}上传了文件: {new_file_name}"
+        for socket in online_socket:
+            socket.sendall(("#!fileupload#!" + upload_notification).encode("utf-8"))
+                
+    except Exception as e:
+        print(f"文件上传出错: {e}")
+        # 向客户端发送上传失败消息
+        # new_socket.sendall(f"failure:{str(e)}".encode("utf-8"))
+
+
+def handle_file_list(new_socket: socket.socket):
+    """
+    获取data目录中的文件列表
+    :return: 文件列表字符串
+    """
+    try:
+        if not os.path.exists("data"):
+            os.makedirs("data")
+            return ""
+        
+        files = os.listdir("data")
+        if not files:
+            return ""
+        
+        # 将文件列表组合成一个字符串，用#!分隔
+        file_list = "#!filelist#!"
+        for file in files:
+            file_list += file + "#!"
+        file_list = file_list[:-2]
+
+        new_socket.sendall(file_list.encode("utf-8"))
+    except Exception as e:
+        print(f"获取文件列表出错: {e}")
+        return ""
+
+
+def handle_download(new_socket:socket.socket, file_name):
+    """
+    处理文件下载请求
+    :param new_socket: 客户端连接的套接字
+    :param file_name: 要下载的文件名
+    """
+    try:
+        file_path = f"data/{file_name}"
+        
+        # 检查文件是否存在
+        # if not os.path.exists(file_path):
+        #     new_socket.sendall("failure:文件不存在".encode("utf-8"))
+        #     return
+        
+        # 获取文件大小
+        file_size = os.path.getsize(file_path)
+        new_socket.sendall("#!filedownload#!ready?".encode("utf-8"))
+        new_socket.recv(1024) #等待对方回应
+        
+        # 发送文件名和大小
+        new_socket.sendall(f"{file_name}#!#!{file_size}#!#!ready?".encode("utf-8"))
+        new_socket.recv(1024)
+        
+        # 发送文件内容
+        with open(file_path, 'rb') as file:
+            while True:
+                data = file.read(1024)
+                if not data:
+                    break
+                new_socket.sendall(data)
+        
+        print(f"文件 {file_name} 下载成功")
+        
+    except Exception as e:
+        print(f"文件下载出错: {e}")
+        # new_socket.sendall(f"failure:下载失败 - {str(e)}".encode("utf-8"))
+
+
 def handle(new_socket, addr):
     """
     服务器运行的主框架
@@ -189,6 +312,16 @@ def handle(new_socket, addr):
                 elif req_type == "3":  # 发送消息
                     print("开始处理发送消息请求")
                     handle_msg(new_socket)
+                elif req_type == "4":  # 文件上传
+                    print("开始处理文件上传请求")
+                    handle_upload(new_socket)
+                elif req_type == "5":  # 获取文件列表
+                    print("开始处理获取文件列表请求")
+                    handle_file_list(new_socket)
+                elif req_type == "6":  # 文件下载
+                    print("开始处理文件下载请求")
+                    file_name = new_socket.recv(1024).decode("utf-8")
+                    handle_download(new_socket, file_name)
             else:
                 break
     except Exception as ret:
@@ -210,7 +343,7 @@ def handle(new_socket, addr):
 if __name__ == "__main__":
     try:
         main_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        main_socket.bind(('127.0.0.1', 7890))  # 服务器绑定的ip和port
+        main_socket.bind(('127.0.0.1', 8888))  # 服务器绑定的ip和port
         main_socket.listen(128)  # 最大挂起数
         print("服务器启动成功，开始监听...")
         while True:
